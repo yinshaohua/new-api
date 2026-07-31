@@ -84,6 +84,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	var responseTextBuilder strings.Builder
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	imageCommitted := false
+	usageReceived := false
+	eventsSent := 0
+	outputSent := false
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
@@ -94,25 +97,19 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Error(err)
 			return
 		}
-		sendResponsesStreamData(c, streamResponse, data)
+		if err := sendResponsesStreamData(c, streamResponse, data); err != nil {
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, err)
+			sr.Stop(err)
+			return
+		}
+		eventsSent++
+		if streamResponse.Response != nil && streamResponse.Response.Usage != nil {
+			updateResponsesStreamUsage(usage, streamResponse.Response.Usage)
+			usageReceived = true
+		}
 		switch streamResponse.Type {
 		case "response.completed", "response.done":
 			if streamResponse.Response != nil {
-				if streamResponse.Response.Usage != nil {
-					if streamResponse.Response.Usage.InputTokens != 0 {
-						usage.PromptTokens = streamResponse.Response.Usage.InputTokens
-					}
-					if streamResponse.Response.Usage.OutputTokens != 0 {
-						usage.CompletionTokens = streamResponse.Response.Usage.OutputTokens
-					}
-					if streamResponse.Response.Usage.TotalTokens != 0 {
-						usage.TotalTokens = streamResponse.Response.Usage.TotalTokens
-					}
-					if streamResponse.Response.Usage.InputTokensDetails != nil {
-						usage.PromptTokensDetails.CachedTokens = streamResponse.Response.Usage.InputTokensDetails.CachedTokens
-						usage.PromptTokensDetails.CacheWriteTokens = streamResponse.Response.Usage.InputTokensDetails.CacheWriteTokens
-					}
-				}
 				if !imageCommitted {
 					if relaycommon.IsNonBillableResponsesStatus(streamResponse.Response.Status) {
 						imageCounter.Reset()
@@ -140,8 +137,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		case "response.output_text.delta":
 			// 处理输出文本
 			responseTextBuilder.WriteString(streamResponse.Delta)
+			outputSent = outputSent || streamResponse.Delta != ""
 		case dto.ResponsesOutputTypeItemDone:
 			if streamResponse.Item != nil {
+				outputSent = true
 				switch streamResponse.Item.Type {
 				case dto.BuildInCallWebSearchCall:
 					info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
@@ -156,9 +155,29 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				}
 			}
 		}
+
+		terminalError, category, terminal := responsesStreamTerminalOutcome(&streamResponse)
+		if !terminal {
+			return
+		}
+		if !imageCommitted {
+			imageCounter.Reset()
+			imageCounter.Commit(info)
+			imageCommitted = true
+		}
+		info.StreamOutcome = &relaycommon.StreamOutcome{
+			TerminalError:     terminalError,
+			Category:          category,
+			EventType:         streamResponse.Type,
+			EventsSent:        eventsSent,
+			ResponseCommitted: c.Writer != nil && c.Writer.Written(),
+			OutputSent:        outputSent,
+			UsageReceived:     usageReceived,
+		}
+		sr.Stop(terminalError)
 	})
 
-	if usage.CompletionTokens == 0 {
+	if usage.CompletionTokens == 0 && !usageReceived {
 		// 计算输出文本的 token 数量
 		tempStr := responseTextBuilder.String()
 		if len(tempStr) > 0 {
@@ -175,4 +194,17 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 
 	return usage, nil
+}
+
+func updateResponsesStreamUsage(usage *dto.Usage, responsesUsage *dto.Usage) {
+	if usage == nil || responsesUsage == nil {
+		return
+	}
+	usage.PromptTokens = responsesUsage.InputTokens
+	usage.CompletionTokens = responsesUsage.OutputTokens
+	usage.TotalTokens = responsesUsage.TotalTokens
+	if responsesUsage.InputTokensDetails != nil {
+		usage.PromptTokensDetails.CachedTokens = responsesUsage.InputTokensDetails.CachedTokens
+		usage.PromptTokensDetails.CacheWriteTokens = responsesUsage.InputTokensDetails.CacheWriteTokens
+	}
 }

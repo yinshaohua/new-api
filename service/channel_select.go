@@ -46,6 +46,20 @@ func (p *RetryParam) ResetRetryNextTry() {
 	p.resetNextTry = true
 }
 
+func getRandomChannelOutsideCooldown(param *RetryParam, group string, retry int) (*model.Channel, error) {
+	excluded := make(map[int]struct{})
+	for {
+		channel, err := model.GetRandomSatisfiedChannelWithExclusions(group, param.ModelName, retry, param.RequestPath, excluded)
+		if err != nil || channel == nil {
+			return channel, err
+		}
+		if !IsTransientRouteCooling(param.Ctx, channel.Id, param.ModelName) {
+			return channel, nil
+		}
+		excluded[channel.Id] = struct{}{}
+	}
+}
+
 // CacheGetRandomSatisfiedChannel tries to get a random channel that satisfies the requirements.
 // 尝试获取一个满足要求的随机渠道。
 //
@@ -116,7 +130,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, _ = model.GetRandomSatisfiedChannel(autoGroup, param.ModelName, priorityRetry, param.RequestPath)
+			channel, _ = getRandomChannelOutsideCooldown(param, autoGroup, priorityRetry)
 			if channel == nil {
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
@@ -154,7 +168,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			break
 		}
 	} else {
-		channel, err = model.GetRandomSatisfiedChannel(param.TokenGroup, param.ModelName, param.GetRetry(), param.RequestPath)
+		channel, err = getRandomChannelOutsideCooldown(param, param.TokenGroup, param.GetRetry())
 		if err != nil {
 			return nil, param.TokenGroup, err
 		}

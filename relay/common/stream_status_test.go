@@ -65,6 +65,34 @@ func TestStreamStatus_SetEndReason_Concurrent(t *testing.T) {
 	assert.NotEqual(t, StreamEndReasonNone, s.EndReason)
 }
 
+func TestStreamStatus_SetHandlerStopReplacesNormalScannerEnd(t *testing.T) {
+	t.Parallel()
+	errTerminal := fmt.Errorf("terminal responses error")
+
+	for _, reason := range []StreamEndReason{StreamEndReasonDone, StreamEndReasonEOF} {
+		t.Run(string(reason), func(t *testing.T) {
+			s := NewStreamStatus()
+			s.SetEndReason(reason, nil)
+			s.SetHandlerStop(errTerminal)
+
+			assert.Equal(t, StreamEndReasonHandlerStop, s.EndReason)
+			assert.ErrorIs(t, s.EndError, errTerminal)
+		})
+	}
+}
+
+func TestStreamStatus_SetHandlerStopPreservesAbnormalScannerEnd(t *testing.T) {
+	t.Parallel()
+	errTimeout := fmt.Errorf("stream timeout")
+	s := NewStreamStatus()
+	s.SetEndReason(StreamEndReasonTimeout, errTimeout)
+
+	s.SetHandlerStop(fmt.Errorf("terminal responses error"))
+
+	assert.Equal(t, StreamEndReasonTimeout, s.EndReason)
+	assert.ErrorIs(t, s.EndError, errTimeout)
+}
+
 func TestStreamStatus_RecordError_Basic(t *testing.T) {
 	t.Parallel()
 	s := NewStreamStatus()
