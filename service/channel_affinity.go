@@ -616,6 +616,10 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 			return 0, false
 		}
 		if found {
+			if IsTransientRouteCooling(c, channelID, modelName) {
+				ClearCurrentChannelAffinityCache(c)
+				return 0, false
+			}
 			return channelID, true
 		}
 		return 0, false
@@ -712,6 +716,9 @@ func AppendChannelAffinityAdminInfo(c *gin.Context, adminInfo map[string]interfa
 
 func RecordChannelAffinity(c *gin.Context, channelID int) {
 	if channelID <= 0 {
+		return
+	}
+	if c != nil && c.GetBool(ginKeySuppressAffinityRecord) {
 		return
 	}
 	setting := operation_setting.GetChannelAffinitySetting()

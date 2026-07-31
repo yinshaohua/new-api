@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/QuantumNous/new-api/types"
 )
 
 type StreamEndReason string
@@ -23,15 +25,36 @@ const (
 
 const maxStreamErrorEntries = 20
 
+type StreamFailureCategory string
+
+const (
+	StreamFailureTransient     StreamFailureCategory = "transient_upstream"
+	StreamFailureRequest       StreamFailureCategory = "request_specific"
+	StreamFailureConfiguration StreamFailureCategory = "channel_configuration"
+	StreamFailureUnknown       StreamFailureCategory = "unknown_upstream"
+)
+
+// StreamOutcome carries a terminal protocol error without returning it through
+// the normal HTTP error path after an SSE response has already been committed.
+type StreamOutcome struct {
+	TerminalError     *types.NewAPIError
+	Category          StreamFailureCategory
+	EventType         string
+	EventsSent        int
+	ResponseCommitted bool
+	OutputSent        bool
+	UsageReceived     bool
+}
+
 type StreamErrorEntry struct {
 	Message   string
 	Timestamp time.Time
 }
 
 type StreamStatus struct {
-	EndReason  StreamEndReason
-	EndError   error
-	endOnce    sync.Once
+	EndReason StreamEndReason
+	EndError  error
+	endMu     sync.Mutex
 
 	mu         sync.Mutex
 	Errors     []StreamErrorEntry
@@ -46,10 +69,24 @@ func (s *StreamStatus) SetEndReason(reason StreamEndReason, err error) {
 	if s == nil {
 		return
 	}
-	s.endOnce.Do(func() {
+	s.endMu.Lock()
+	defer s.endMu.Unlock()
+	if s.EndReason == StreamEndReasonNone {
 		s.EndReason = reason
 		s.EndError = err
-	})
+	}
+}
+
+func (s *StreamStatus) SetHandlerStop(err error) {
+	if s == nil {
+		return
+	}
+	s.endMu.Lock()
+	defer s.endMu.Unlock()
+	if s.EndReason == StreamEndReasonNone || s.EndReason == StreamEndReasonDone || s.EndReason == StreamEndReasonEOF {
+		s.EndReason = StreamEndReasonHandlerStop
+		s.EndError = err
+	}
 }
 
 func (s *StreamStatus) RecordError(msg string) {

@@ -265,3 +265,100 @@ func TestOaiResponsesStreamHandlerDoesNotCountPartialImageEvent(t *testing.T) {
 
 	assert.Equal(t, 0, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolImageGeneration].CallCount)
 }
+
+func TestOaiResponsesStreamHandlerClassifiesTerminalCapacityEvent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() {
+		constant.StreamingTimeout = oldTimeout
+	})
+
+	body := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_capacity","status":"in_progress"}}`,
+		`data: {"type":"response.failed","response":{"id":"resp_capacity","status":"failed","error":{"type":"server_error","code":"model_at_capacity","message":"Selected model is at capacity. Please try a different model."}}}`,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set(common.RequestIdKey, "responses-capacity-test")
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "gpt-5.1",
+		DisablePing:     true,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: "gpt-5.1",
+		},
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+	}
+
+	usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Zero(t, usage.TotalTokens)
+	require.NotNil(t, info.StreamStatus)
+	assert.Equal(t, relaycommon.StreamEndReasonHandlerStop, info.StreamStatus.EndReason)
+	assert.True(t, info.StreamStatus.HasErrors())
+	require.NotNil(t, info.StreamOutcome)
+	require.NotNil(t, info.StreamOutcome.TerminalError)
+	assert.Equal(t, relaycommon.StreamFailureTransient, info.StreamOutcome.Category)
+	assert.Equal(t, "response.failed", info.StreamOutcome.EventType)
+	assert.Equal(t, 2, info.StreamOutcome.EventsSent)
+	assert.True(t, info.StreamOutcome.ResponseCommitted)
+	assert.False(t, info.StreamOutcome.OutputSent)
+	assert.False(t, info.StreamOutcome.UsageReceived)
+	streamBody := recorder.Body.String()
+	assert.Equal(t, 1, strings.Count(streamBody, "event: response.failed"))
+	assert.NotContains(t, streamBody, "data: [DONE]")
+}
+
+func TestOaiResponsesStreamHandlerSettlesFailedStreamUsageOnce(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() {
+		constant.StreamingTimeout = oldTimeout
+	})
+
+	body := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_partial","status":"in_progress"}}`,
+		`data: {"type":"response.output_text.delta","delta":"partial output"}`,
+		`data: {"type":"response.failed","response":{"id":"resp_partial","status":"failed","error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"maximum context length exceeded"},"usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}}`,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "gpt-5.1",
+		DisablePing:     true,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: "gpt-5.1",
+		},
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+	}
+
+	usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Equal(t, 4, usage.PromptTokens)
+	assert.Equal(t, 2, usage.CompletionTokens)
+	assert.Equal(t, 6, usage.TotalTokens)
+	require.NotNil(t, info.StreamOutcome)
+	assert.Equal(t, relaycommon.StreamFailureRequest, info.StreamOutcome.Category)
+	assert.True(t, info.StreamOutcome.OutputSent)
+	assert.True(t, info.StreamOutcome.UsageReceived)
+	assert.Equal(t, 1, strings.Count(recorder.Body.String(), "event: response.failed"))
+}

@@ -30,7 +30,7 @@ func (r *StreamResult) Stop(err error) {
 	if err != nil {
 		r.status.RecordError(err.Error())
 	}
-	r.status.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
+	r.status.SetHandlerStop(err)
 	r.stopped = true
 }
 

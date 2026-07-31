@@ -386,6 +386,10 @@ const (
 type ResponsesStreamResponse struct {
 	Type     string                   `json:"type"`
 	Response *OpenAIResponsesResponse `json:"response,omitempty"`
+	Error    any                      `json:"error,omitempty"`
+	Code     any                      `json:"code,omitempty"`
+	Message  string                   `json:"message,omitempty"`
+	Param    string                   `json:"param,omitempty"`
 	Delta    string                   `json:"delta,omitempty"`
 	Item     *ResponsesOutput         `json:"item,omitempty"`
 	// - response.function_call_arguments.delta
@@ -395,6 +399,36 @@ type ResponsesStreamResponse struct {
 	SummaryIndex *int                           `json:"summary_index,omitempty"`
 	ItemID       string                         `json:"item_id,omitempty"`
 	Part         *ResponsesReasoningSummaryPart `json:"part,omitempty"`
+}
+
+// GetOpenAIError extracts an error from both Responses terminal event shapes:
+// nested response.error and a top-level response.error payload.
+func (r *ResponsesStreamResponse) GetOpenAIError() *types.OpenAIError {
+	if r == nil {
+		return nil
+	}
+	if r.Response != nil {
+		if openAIError := r.Response.GetOpenAIError(); hasOpenAIError(openAIError) {
+			return openAIError
+		}
+	}
+	if openAIError := GetOpenAIError(r.Error); hasOpenAIError(openAIError) {
+		return openAIError
+	}
+	if r.Message == "" && r.Code == nil {
+		return nil
+	}
+	return &types.OpenAIError{
+		Message: r.Message,
+		Type:    "upstream_error",
+		Param:   r.Param,
+		Code:    r.Code,
+	}
+}
+
+func hasOpenAIError(openAIError *types.OpenAIError) bool {
+	return openAIError != nil &&
+		(openAIError.Type != "" || openAIError.Message != "" || openAIError.Code != nil)
 }
 
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构

@@ -224,6 +224,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 
 		if newAPIError == nil {
+			if outcome := relayInfo.StreamOutcome; outcome != nil && outcome.TerminalError != nil {
+				relayInfo.LastError = outcome.TerminalError
+				processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), outcome.TerminalError)
+				if outcome.Category == relaycommon.StreamFailureTransient {
+					service.MarkTransientRouteFailure(c, channel.Id, relayInfo.OriginModelName)
+				}
+				return
+			}
 			relayInfo.LastError = nil
 			return
 		}
